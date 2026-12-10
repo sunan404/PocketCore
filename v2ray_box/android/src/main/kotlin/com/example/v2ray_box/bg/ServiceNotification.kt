@@ -98,10 +98,26 @@ class ServiceNotification(
         val title = Settings.notificationTitle.takeIf { it.isNotBlank() }
             ?: profileName.takeIf { it.isNotBlank() }
             ?: "V2Ray Box"
+        val preference = service.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            .getString("flutter.app_language", "system")
+        val language = if (preference == "system") {
+            service.resources.configuration.locales[0].language
+        } else {
+            preference
+        }
+        val localizedContent = if (language == "zh") {
+            when (contentText) {
+                "Starting..." -> "正在连接…"
+                "Connected" -> "已连接"
+                else -> contentText
+            }
+        } else {
+            contentText
+        }
         service.startForeground(
             notificationId, notificationBuilder
                 .setContentTitle(title)
-                .setContentText(contentText).build()
+                .setContentText(localizedContent).build()
         )
     }
 

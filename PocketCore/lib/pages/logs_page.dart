@@ -1,3 +1,4 @@
+import '../localization.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -75,7 +76,7 @@ class _LogsPageState extends State<LogsPage> {
     Clipboard.setData(ClipboardData(text: _logs.join('\n')));
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: const Text('Logs copied to clipboard'),
+        content: Text(context.tr('Logs copied to clipboard')),
         behavior: SnackBarBehavior.floating,
         backgroundColor: const Color(0xFF2D2D44),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -107,7 +108,9 @@ class _LogsPageState extends State<LogsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final visibleLogs = _logs.where((line) => line.toLowerCase().contains(_query.toLowerCase())).toList();
+    final visibleLogs = _logs
+        .where((line) => line.toLowerCase().contains(_query.toLowerCase()))
+        .toList();
     return SafeArea(
       child: Column(
         children: [
@@ -117,7 +120,7 @@ class _LogsPageState extends State<LogsPage> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  '实时日志',
+                  context.tr('Live logs'),
                   style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                     fontWeight: FontWeight.bold,
                     color: Colors.white,
@@ -137,18 +140,18 @@ class _LogsPageState extends State<LogsPage> {
                       onPressed: () =>
                           setState(() => _autoScroll = !_autoScroll),
                       tooltip: _autoScroll
-                          ? 'Auto-scroll ON'
-                          : 'Auto-scroll OFF',
+                          ? context.tr('Auto-scroll ON')
+                          : context.tr('Auto-scroll OFF'),
                     ),
                     IconButton(
                       icon: const Icon(Icons.copy),
                       onPressed: _copyLogs,
-                      tooltip: 'Copy',
+                      tooltip: context.tr('Copy'),
                     ),
                     IconButton(
                       icon: const Icon(Icons.delete_sweep),
                       onPressed: _clearLogs,
-                      tooltip: 'Clear',
+                      tooltip: context.tr('Clear'),
                     ),
                   ],
                 ),
@@ -159,9 +162,9 @@ class _LogsPageState extends State<LogsPage> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: TextField(
               onChanged: (value) => setState(() => _query = value),
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 prefixIcon: Icon(Icons.search),
-                hintText: '搜索日志',
+                hintText: context.tr('Search logs'),
                 border: OutlineInputBorder(),
               ),
             ),
@@ -181,7 +184,7 @@ class _LogsPageState extends State<LogsPage> {
                         ),
                         const SizedBox(height: 16),
                         Text(
-                      '没有匹配的日志',
+                          context.tr('No matching logs'),
                           style: TextStyle(
                             color: Colors.grey[400],
                             fontSize: 16,
@@ -189,7 +192,7 @@ class _LogsPageState extends State<LogsPage> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                            '连接后可在这里查看内核日志',
+                          context.tr('Connect to view core logs'),
                           style: TextStyle(
                             color: Colors.grey[600],
                             fontSize: 13,
@@ -222,7 +225,10 @@ class _LogsPageState extends State<LogsPage> {
           Padding(
             padding: const EdgeInsets.all(8),
             child: Text(
-              '${visibleLogs.length} / ${_logs.length} 条',
+              context.tr('{shown} / {total} entries', {
+                'shown': '${visibleLogs.length}',
+                'total': '${_logs.length}',
+              }),
               style: TextStyle(color: Colors.grey[600], fontSize: 11),
             ),
           ),

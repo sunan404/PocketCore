@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:v2ray_box/v2ray_box.dart';
 
+import 'localization.dart';
 import 'pages/home_page.dart';
 import 'pages/logs_page.dart';
 import 'pages/settings_page.dart';
@@ -9,14 +12,53 @@ void main() {
   runApp(const V2RayBoxApp());
 }
 
-class V2RayBoxApp extends StatelessWidget {
+class V2RayBoxApp extends StatefulWidget {
   const V2RayBoxApp({super.key});
+
+  @override
+  State<V2RayBoxApp> createState() => _V2RayBoxAppState();
+}
+
+class _V2RayBoxAppState extends State<V2RayBoxApp> {
+  String _language = 'system';
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLanguage();
+  }
+
+  Future<void> _loadLanguage() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString('app_language');
+    if (!mounted) return;
+    setState(() {
+      _language = const ['system', 'zh', 'en'].contains(saved)
+          ? saved!
+          : 'system';
+      _loaded = true;
+    });
+  }
+
+  Future<void> _setLanguage(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('app_language', value);
+    if (mounted) setState(() => _language = value);
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'PocketCore',
       debugShowCheckedModeBanner: false,
+      locale: _language == 'system' ? null : Locale(_language),
+      supportedLocales: const [Locale('en'), Locale('zh')],
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
       theme: ThemeData(
         useMaterial3: true,
         brightness: Brightness.dark,
@@ -35,13 +77,21 @@ class V2RayBoxApp extends StatelessWidget {
         ),
         fontFamily: 'Roboto',
       ),
-      home: const MainShell(),
+      home: _loaded
+          ? MainShell(language: _language, onLanguageChanged: _setLanguage)
+          : const Scaffold(body: Center(child: CircularProgressIndicator())),
     );
   }
 }
 
 class MainShell extends StatefulWidget {
-  const MainShell({super.key});
+  final String language;
+  final Future<void> Function(String) onLanguageChanged;
+  const MainShell({
+    super.key,
+    required this.language,
+    required this.onLanguageChanged,
+  });
 
   @override
   State<MainShell> createState() => _MainShellState();
@@ -60,7 +110,12 @@ class _MainShellState extends State<MainShell> {
 
   Future<void> _init() async {
     try {
-      await _v2rayBox.initialize(notificationStopButtonText: '断开');
+      final language = widget.language == 'system'
+          ? WidgetsBinding.instance.platformDispatcher.locale.languageCode
+          : widget.language;
+      await _v2rayBox.initialize(
+        notificationStopButtonText: language == 'zh' ? '断开' : 'Disconnect',
+      );
     } catch (e) {
       debugPrint('Init error: $e');
     }
@@ -68,17 +123,32 @@ class _MainShellState extends State<MainShell> {
   }
 
   @override
+  void didUpdateWidget(covariant MainShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_isInitialized && oldWidget.language != widget.language) {
+      final language = widget.language == 'system'
+          ? WidgetsBinding.instance.platformDispatcher.locale.languageCode
+          : widget.language;
+      _v2rayBox.setNotificationStopButtonText(
+        language == 'zh' ? '断开' : 'Disconnect',
+      );
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     if (!_isInitialized) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
     final pages = [
       HomePage(v2rayBox: _v2rayBox),
       LogsPage(v2rayBox: _v2rayBox),
-      SettingsPage(v2rayBox: _v2rayBox),
+      SettingsPage(
+        v2rayBox: _v2rayBox,
+        language: widget.language,
+        onLanguageChanged: widget.onLanguageChanged,
+      ),
     ];
 
     return Scaffold(
@@ -88,10 +158,22 @@ class _MainShellState extends State<MainShell> {
         onDestinationSelected: (i) => setState(() => _currentIndex = i),
         backgroundColor: const Color(0xFF1A1A2E),
         indicatorColor: const Color(0xFF6C5CE7).withOpacity(0.3),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: '连接'),
-          NavigationDestination(icon: Icon(Icons.article_outlined), selectedIcon: Icon(Icons.article), label: '日志'),
-          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: '设置'),
+        destinations: [
+          NavigationDestination(
+            icon: const Icon(Icons.home_outlined),
+            selectedIcon: const Icon(Icons.home),
+            label: context.tr('Connect'),
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.article_outlined),
+            selectedIcon: const Icon(Icons.article),
+            label: context.tr('Logs'),
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.settings_outlined),
+            selectedIcon: const Icon(Icons.settings),
+            label: context.tr('Settings'),
+          ),
         ],
       ),
     );

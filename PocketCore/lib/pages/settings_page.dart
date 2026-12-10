@@ -1,10 +1,18 @@
+import '../localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:v2ray_box/v2ray_box.dart';
 
 class SettingsPage extends StatefulWidget {
   final V2rayBox v2rayBox;
-  const SettingsPage({super.key, required this.v2rayBox});
+  final String language;
+  final Future<void> Function(String) onLanguageChanged;
+  const SettingsPage({
+    super.key,
+    required this.v2rayBox,
+    required this.language,
+    required this.onLanguageChanged,
+  });
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -120,7 +128,7 @@ class _SettingsPageState extends State<SettingsPage> {
             padding: const EdgeInsets.all(16),
             sliver: SliverToBoxAdapter(
               child: Text(
-                'Settings',
+                context.tr('Settings'),
                 style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                   fontWeight: FontWeight.bold,
                   color: Colors.white,
@@ -135,19 +143,51 @@ class _SettingsPageState extends State<SettingsPage> {
             sliver: SliverToBoxAdapter(child: _buildCoreInfoCard()),
           ),
 
+          SliverPadding(
+            padding: const EdgeInsets.all(16),
+            sliver: SliverToBoxAdapter(
+              child: _buildSection(context.tr('Language'), [
+                RadioListTile<String>(
+                  title: Text(context.tr('System default')),
+                  value: 'system',
+                  groupValue: widget.language,
+                  onChanged: (value) {
+                    if (value != null) widget.onLanguageChanged(value);
+                  },
+                ),
+                RadioListTile<String>(
+                  title: const Text('简体中文'),
+                  value: 'zh',
+                  groupValue: widget.language,
+                  onChanged: (value) {
+                    if (value != null) widget.onLanguageChanged(value);
+                  },
+                ),
+                RadioListTile<String>(
+                  title: const Text('English'),
+                  value: 'en',
+                  groupValue: widget.language,
+                  onChanged: (value) {
+                    if (value != null) widget.onLanguageChanged(value);
+                  },
+                ),
+              ]),
+            ),
+          ),
+
           // VPN Mode
           SliverPadding(
             padding: const EdgeInsets.all(16),
             sliver: SliverToBoxAdapter(
-              child: _buildSection('Connection Mode', [
+              child: _buildSection(context.tr('Connection Mode'), [
                 _buildRadioTile(
-                  'VPN',
-                  'Route all traffic through VPN tunnel',
+                  context.tr('VPN'),
+                  context.tr('Route all traffic through VPN tunnel'),
                   VpnMode.vpn,
                 ),
                 _buildRadioTile(
-                  'Proxy',
-                  'Use as local proxy only',
+                  context.tr('Proxy'),
+                  context.tr('Use as local proxy only'),
                   VpnMode.proxy,
                 ),
               ]),
@@ -158,11 +198,11 @@ class _SettingsPageState extends State<SettingsPage> {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             sliver: SliverToBoxAdapter(
-              child: _buildSection('Advanced', [
+              child: _buildSection(context.tr('Advanced'), [
                 SwitchListTile(
-                  title: const Text('Debug Mode'),
+                  title: Text(context.tr('Debug Mode')),
                   subtitle: Text(
-                    'Verbose logging for troubleshooting',
+                    context.tr('Verbose logging for troubleshooting'),
                     style: TextStyle(color: Colors.grey[400], fontSize: 12),
                   ),
                   value: _debugMode,
@@ -173,7 +213,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  title: const Text('Ping Test URL'),
+                  title: Text(context.tr('Ping Test URL')),
                   subtitle: Text(
                     _pingTestUrl,
                     style: TextStyle(color: Colors.grey[400], fontSize: 12),
@@ -190,15 +230,15 @@ class _SettingsPageState extends State<SettingsPage> {
             SliverPadding(
               padding: const EdgeInsets.all(16),
               sliver: SliverToBoxAdapter(
-                child: _buildSection('Per-App Proxy', [
+                child: _buildSection(context.tr('Per-App Proxy'), [
                   _buildPerAppTile(
-                    'Off',
-                    'All apps use VPN',
+                    context.tr('Off'),
+                    context.tr('All apps use VPN'),
                     PerAppProxyMode.off,
                   ),
                   _buildPerAppTile(
-                    'Exclude',
-                    'Selected apps bypass VPN',
+                    context.tr('Exclude'),
+                    context.tr('Selected apps bypass VPN'),
                     PerAppProxyMode.exclude,
                   ),
                 ]),
@@ -215,8 +255,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'Select Apps',
+                        Text(
+                          context.tr('Select Apps'),
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
@@ -224,7 +264,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                         if (!_loadingApps)
                           Text(
-                            '${_filteredApps.length} apps',
+                            context.tr('{count} apps', {
+                              'count': '${_filteredApps.length}',
+                            }),
                             style: TextStyle(
                               color: Colors.grey[400],
                               fontSize: 14,
@@ -237,7 +279,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       controller: _searchCtrl,
                       onChanged: _filterApps,
                       decoration: InputDecoration(
-                        hintText: 'Search apps...',
+                        hintText: context.tr('Search apps...'),
                         prefixIcon: const Icon(Icons.search),
                         suffixIcon: _searchQuery.isNotEmpty
                             ? IconButton(
@@ -275,8 +317,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       const SizedBox(height: 16),
                       Text(
                         _searchQuery.isEmpty
-                            ? 'No apps found'
-                            : 'No apps matching "$_searchQuery"',
+                            ? context.tr('No apps found')
+                            : context.tr('No apps matching "{query}"', {
+                                'query': _searchQuery,
+                              }),
                         style: TextStyle(color: Colors.grey[400]),
                       ),
                     ],
@@ -306,13 +350,13 @@ class _SettingsPageState extends State<SettingsPage> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Ping Test URL'),
+        title: Text(context.tr('Ping Test URL')),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
               controller: ctrl,
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 hintText: 'https://www.gstatic.com/generate_204',
                 border: OutlineInputBorder(),
               ),
@@ -323,19 +367,16 @@ class _SettingsPageState extends State<SettingsPage> {
               spacing: 8,
               children: [
                 ActionChip(
-                  label: const Text('gstatic', style: TextStyle(fontSize: 12)),
+                  label: Text('gstatic', style: TextStyle(fontSize: 12)),
                   onPressed: () =>
                       ctrl.text = 'https://www.gstatic.com/generate_204',
                 ),
                 ActionChip(
-                  label: const Text(
-                    'Cloudflare',
-                    style: TextStyle(fontSize: 12),
-                  ),
+                  label: Text('Cloudflare', style: TextStyle(fontSize: 12)),
                   onPressed: () => ctrl.text = 'http://cp.cloudflare.com',
                 ),
                 ActionChip(
-                  label: const Text('Google', style: TextStyle(fontSize: 12)),
+                  label: Text('Google', style: TextStyle(fontSize: 12)),
                   onPressed: () =>
                       ctrl.text = 'http://www.google.com/generate_204',
                 ),
@@ -346,7 +387,7 @@ class _SettingsPageState extends State<SettingsPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+            child: Text(context.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () async {
@@ -357,7 +398,7 @@ class _SettingsPageState extends State<SettingsPage> {
               }
               if (ctx.mounted) Navigator.pop(ctx);
             },
-            child: const Text('Save'),
+            child: Text(context.tr('Save')),
           ),
         ],
       ),
@@ -385,7 +426,9 @@ class _SettingsPageState extends State<SettingsPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Switched to ${engine == 'singbox' ? 'sing-box' : 'Xray-core'}',
+            context.tr('Switched to {engine}', {
+              'engine': engine == 'singbox' ? 'sing-box' : 'Xray-core',
+            }),
           ),
           behavior: SnackBarBehavior.floating,
           backgroundColor: const Color(0xFF2D2D44),
@@ -425,8 +468,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Core Engine',
+                      Text(
+                        context.tr('Core Engine'),
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 16,
@@ -440,7 +483,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       if (_coreInfo['version_source'] != null) ...[
                         const SizedBox(height: 2),
                         Text(
-                          'source: ${_coreInfo['version_source']}',
+                          context.tr('source: {source}', {
+                            'source': '${_coreInfo['version_source']}',
+                          }),
                           style: TextStyle(
                             color: Colors.grey[500],
                             fontSize: 11,

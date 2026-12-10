@@ -1,3 +1,4 @@
+import '../localization.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -78,29 +79,29 @@ class _HomePageState extends State<HomePage>
   List<_LocalProxyEndpoint> _proxyEndpointsForCurrentCore() {
     final core = _coreEngine.toLowerCase();
     if (core == 'singbox') {
-      return const [
+      return [
         _LocalProxyEndpoint(
           label: 'SOCKS5',
           uri: 'socks5://127.0.0.1:10808',
-          note: 'sing-box mixed inbound',
+          note: context.tr('sing-box mixed inbound'),
         ),
         _LocalProxyEndpoint(
           label: 'HTTP',
           uri: 'http://127.0.0.1:10808',
-          note: 'sing-box mixed inbound',
+          note: context.tr('sing-box mixed inbound'),
         ),
       ];
     }
-    return const [
+    return [
       _LocalProxyEndpoint(
         label: 'SOCKS5',
         uri: 'socks5://127.0.0.1:10808',
-        note: 'xray socks inbound',
+        note: context.tr('xray socks inbound'),
       ),
       _LocalProxyEndpoint(
         label: 'HTTP',
         uri: 'http://127.0.0.1:10809',
-        note: 'xray http inbound',
+        note: context.tr('xray http inbound'),
       ),
     ];
   }
@@ -148,7 +149,8 @@ class _HomePageState extends State<HomePage>
 
   Future<void> _copyProxyEndpoint(String uri) async {
     await Clipboard.setData(ClipboardData(text: uri));
-    _snack('$uri copied');
+    if (!mounted) return;
+    _snack(context.tr('{uri} copied', {'uri': uri}));
   }
 
   Future<void> _loadConfigs() async {
@@ -265,9 +267,10 @@ class _HomePageState extends State<HomePage>
 
   Future<void> _addFromClipboard() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
     final text = data?.text?.trim() ?? '';
     if (text.isEmpty) {
-      _snack('剪贴板为空');
+      _snack(context.tr('Clipboard is empty'));
       return;
     }
     await _importText(text);
@@ -276,22 +279,41 @@ class _HomePageState extends State<HomePage>
   Future<void> _importText(String input) async {
     var content = input.trim();
     final address = Uri.tryParse(content);
-    if (address != null && (address.scheme == 'https' || address.scheme == 'http')) {
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+    if (address != null &&
+        (address.scheme == 'https' || address.scheme == 'http')) {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 15);
       try {
         final request = await client.getUrl(address);
-        final response = await request.close().timeout(const Duration(seconds: 20));
+        final response = await request.close().timeout(
+          const Duration(seconds: 20),
+        );
         if (response.statusCode != 200) {
           throw HttpException('HTTP ${response.statusCode}');
         }
         final bytes = <int>[];
-        await for (final chunk in response.timeout(const Duration(seconds: 20))) {
+        await for (final chunk in response.timeout(
+          const Duration(seconds: 20),
+        )) {
           bytes.addAll(chunk);
-          if (bytes.length > 2 * 1024 * 1024) throw const FormatException('订阅内容过大');
+          if (bytes.length > 2 * 1024 * 1024) {
+            throw const FormatException('Subscription is too large');
+          }
         }
         content = utf8.decode(bytes).trim();
       } catch (error) {
-        if (mounted) _snack('订阅下载失败：$error');
+        if (mounted) {
+          final detail =
+              error is FormatException &&
+                  error.message == 'Subscription is too large'
+              ? context.tr('Subscription is too large')
+              : '$error';
+          _snack(
+            context.tr('Subscription download failed: {error}', {
+              'error': detail,
+            }),
+          );
+        }
         return;
       } finally {
         client.close(force: true);
@@ -300,9 +322,18 @@ class _HomePageState extends State<HomePage>
 
     if (!content.contains('://')) {
       try {
-        content = utf8.decode(base64Url.decode(base64Url.normalize(content.replaceAll(RegExp(r'\s'), ''))));
+        content = utf8.decode(
+          base64Url.decode(
+            base64Url.normalize(content.replaceAll(RegExp(r'\s'), '')),
+          ),
+        );
       } catch (_) {
-        if (mounted) _snack('无法识别订阅内容，目前支持节点链接列表和 Base64 列表');
+        if (mounted)
+          _snack(
+            context.tr(
+              'Unsupported subscription content. Use a list of links or a Base64 list.',
+            ),
+          );
         return;
       }
     }
@@ -326,24 +357,42 @@ class _HomePageState extends State<HomePage>
     }
     if (!mounted) return;
     if (imported.isEmpty) {
-      _snack('没有可导入的新节点，订阅格式可能不受支持');
+      _snack(
+        context.tr(
+          'No new nodes found. The subscription format may not be supported.',
+        ),
+      );
       return;
     }
     final accepted = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('导入预览'),
-        content: Text('发现 ${imported.length} 个新节点，跳过 $skipped 项。'),
+        title: Text(context.tr('Import preview')),
+        content: Text(
+          context.tr('Found {count} new nodes; skipped {skipped}.', {
+            'count': '${imported.length}',
+            'skipped': '$skipped',
+          }),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('导入')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(context.tr('Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(context.tr('Import')),
+          ),
         ],
       ),
     );
     if (accepted != true || !mounted) return;
     setState(() => _configs.addAll(imported));
     await _saveConfigs();
-    if (mounted) _snack('已导入 ${imported.length} 个节点');
+    if (mounted)
+      _snack(
+        context.tr('Imported {count} nodes', {'count': '${imported.length}'}),
+      );
   }
 
   Future<void> _addFromQrScan() async {
@@ -360,23 +409,23 @@ class _HomePageState extends State<HomePage>
     final link = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('添加订阅或节点'),
+        title: Text(context.tr('Add subscription or node')),
         content: TextField(
           controller: ctrl,
           maxLines: 5,
-          decoration: const InputDecoration(
-            hintText: 'https://... 或 vless://...',
+          decoration: InputDecoration(
+            hintText: context.tr('https://... or vless://...'),
             border: OutlineInputBorder(),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
+            child: Text(context.tr('Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('导入'),
+            child: Text(context.tr('Import')),
           ),
         ],
       ),
@@ -480,6 +529,7 @@ class _HomePageState extends State<HomePage>
   Future<void> _toggleConnection() async {
     final runtimeMode = await widget.v2rayBox.getServiceMode();
     final runtimeCore = await widget.v2rayBox.getCoreEngine();
+    if (!mounted) return;
     if (mounted && (runtimeMode != _mode || runtimeCore != _coreEngine)) {
       setState(() {
         _mode = runtimeMode;
@@ -501,7 +551,7 @@ class _HomePageState extends State<HomePage>
       await widget.v2rayBox.disconnect();
     } else {
       if (_selectedConfig == null) {
-        _snack('Please select a config first');
+        _snack(context.tr('Please select a config first'));
         return;
       }
       try {
@@ -512,21 +562,23 @@ class _HomePageState extends State<HomePage>
           final has = await widget.v2rayBox.checkVpnPermission();
           if (!has) {
             final granted = await widget.v2rayBox.requestVpnPermission();
+            if (!mounted) return;
             if (!granted) {
               if (mounted) {
                 setState(() => _status = VpnStatus.stopped);
               }
-              _snack('VPN permission required');
+              _snack(context.tr('VPN permission required'));
               return;
             }
           }
         }
         final err = await widget.v2rayBox.parseConfig(_selectedConfig!.link);
+        if (!mounted) return;
         if (err.isNotEmpty) {
           if (mounted) {
             setState(() => _status = VpnStatus.stopped);
           }
-          _snack('Config error: $err');
+          _snack(context.tr('Config error: {error}', {'error': '$err'}));
           return;
         }
         await widget.v2rayBox.connect(
@@ -534,10 +586,9 @@ class _HomePageState extends State<HomePage>
           name: _selectedConfig!.name,
         );
       } catch (e) {
-        if (mounted) {
-          setState(() => _status = VpnStatus.stopped);
-        }
-        _snack('Connection failed: $e');
+        if (!mounted) return;
+        setState(() => _status = VpnStatus.stopped);
+        _snack(context.tr('Connection failed: {error}', {'error': '$e'}));
       }
     }
   }
@@ -557,7 +608,7 @@ class _HomePageState extends State<HomePage>
         ),
       );
     } catch (e) {
-      _snack('Error: $e');
+      _snack(context.tr('Error: {error}', {'error': '$e'}));
     }
   }
 
@@ -589,7 +640,7 @@ class _HomePageState extends State<HomePage>
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Close'),
+            child: Text(context.tr('Close')),
           ),
         ],
       ),
@@ -602,7 +653,7 @@ class _HomePageState extends State<HomePage>
 
   void _copyLink(VpnConfig config) {
     Clipboard.setData(ClipboardData(text: config.link));
-    _snack('Link copied');
+    _snack(context.tr('Link copied'));
   }
 
   void _snack(String msg) {
@@ -658,7 +709,9 @@ class _HomePageState extends State<HomePage>
                 ),
               ),
               Text(
-                _mode == VpnMode.vpn ? 'VPN 模式' : '本地代理模式',
+                _mode == VpnMode.vpn
+                    ? context.tr('VPN mode')
+                    : context.tr('Local proxy mode'),
                 style: TextStyle(color: Colors.grey[400], fontSize: 14),
               ),
             ],
@@ -668,11 +721,11 @@ class _HomePageState extends State<HomePage>
               IconButton(
                 icon: const Icon(Icons.refresh),
                 onPressed: _pingAll,
-                tooltip: 'Ping All',
+                tooltip: context.tr('Ping All'),
               ),
               PopupMenuButton<String>(
                 icon: const Icon(Icons.add),
-                tooltip: '添加订阅或节点',
+                tooltip: context.tr('Add subscription or node'),
                 onSelected: (v) {
                   switch (v) {
                     case 'clipboard':
@@ -684,25 +737,25 @@ class _HomePageState extends State<HomePage>
                   }
                 },
                 itemBuilder: (_) => [
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'clipboard',
                     child: ListTile(
                       leading: Icon(Icons.content_paste),
-                      title: Text('从剪贴板导入'),
+                      title: Text(context.tr('From Clipboard')),
                     ),
                   ),
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'qr',
                     child: ListTile(
                       leading: Icon(Icons.qr_code_scanner),
-                      title: Text('Scan QR Code'),
+                      title: Text(context.tr('Scan QR Code')),
                     ),
                   ),
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'text',
                     child: ListTile(
                       leading: Icon(Icons.edit),
-                      title: Text('Enter Manually'),
+                      title: Text(context.tr('Enter Manually')),
                     ),
                   ),
                 ],
@@ -719,19 +772,19 @@ class _HomePageState extends State<HomePage>
     final isTransitioning =
         _status == VpnStatus.starting || _status == VpnStatus.stopping;
 
-    String statusText = 'Disconnected';
+    String statusText = context.tr('Disconnected');
     Color statusColor = Colors.grey;
     IconData statusIcon = Icons.shield_outlined;
 
     if (isConnected) {
-      statusText = 'Connected';
+      statusText = context.tr('Connected');
       statusColor = const Color(0xFF00D9FF);
       statusIcon = Icons.shield;
     } else if (_status == VpnStatus.starting) {
-      statusText = 'Connecting...';
+      statusText = context.tr('Connecting...');
       statusColor = const Color(0xFFFFA502);
     } else if (_status == VpnStatus.stopping) {
-      statusText = 'Disconnecting...';
+      statusText = context.tr('Disconnecting...');
       statusColor = const Color(0xFFFFA502);
     }
 
@@ -833,9 +886,9 @@ class _HomePageState extends State<HomePage>
   }
 
   String _proxyStatusText(bool? ready, bool connected) {
-    if (!connected) return 'Connect first';
-    if (ready == null) return 'Not tested';
-    return ready ? 'Ready' : 'Not listening';
+    if (!connected) return context.tr('Connect first');
+    if (ready == null) return context.tr('Not tested');
+    return ready ? context.tr('Ready') : context.tr('Not listening');
   }
 
   Widget _buildProxyModeCard() {
@@ -869,8 +922,8 @@ class _HomePageState extends State<HomePage>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'Proxy Mode Endpoints',
+                        Text(
+                          context.tr('Proxy Mode Endpoints'),
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
@@ -878,7 +931,11 @@ class _HomePageState extends State<HomePage>
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Core: ${_coreEngine == 'singbox' ? 'sing-box' : 'xray'}',
+                          context.tr('Core: {core}', {
+                            'core': _coreEngine == 'singbox'
+                                ? 'sing-box'
+                                : 'xray',
+                          }),
                           style: TextStyle(
                             color: Colors.grey[400],
                             fontSize: 12,
@@ -891,8 +948,9 @@ class _HomePageState extends State<HomePage>
               ),
               const SizedBox(height: 12),
               Text(
-                'In Proxy mode, apps may not route traffic automatically. '
-                'Set proxy manually in app/system settings using these local endpoints.',
+                context.tr(
+                  'In Proxy mode, apps may not route traffic automatically. Set proxy manually in app/system settings using these local endpoints.',
+                ),
                 style: TextStyle(
                   color: Colors.grey[350],
                   fontSize: 12,
@@ -986,7 +1044,7 @@ class _HomePageState extends State<HomePage>
                           ),
                           IconButton(
                             icon: const Icon(Icons.copy_rounded, size: 18),
-                            tooltip: 'Copy endpoint',
+                            tooltip: context.tr('Copy endpoint'),
                             onPressed: () => _copyProxyEndpoint(endpoint.uri),
                             color: const Color(0xFF00D9FF),
                             visualDensity: VisualDensity.compact,
@@ -1014,13 +1072,15 @@ class _HomePageState extends State<HomePage>
                           )
                         : const Icon(Icons.wifi_find, size: 16),
                     label: Text(
-                      _proxyProbeInProgress ? 'Testing...' : 'Test Local Proxy',
+                      _proxyProbeInProgress
+                          ? context.tr('Testing...')
+                          : context.tr('Test Local Proxy'),
                     ),
                   ),
                   TextButton.icon(
                     onPressed: _refreshRuntimeState,
                     icon: const Icon(Icons.sync, size: 16),
-                    label: const Text('Refresh'),
+                    label: Text(context.tr('Refresh')),
                   ),
                 ],
               ),
@@ -1039,7 +1099,7 @@ class _HomePageState extends State<HomePage>
           Expanded(
             child: _StatTile(
               icon: Icons.arrow_upward,
-              label: 'Upload',
+              label: context.tr('Upload'),
               value: _stats.formattedUplink,
               total: _stats.formattedUplinkTotal,
               color: const Color(0xFF6C5CE7),
@@ -1049,7 +1109,7 @@ class _HomePageState extends State<HomePage>
           Expanded(
             child: _StatTile(
               icon: Icons.arrow_downward,
-              label: 'Download',
+              label: context.tr('Download'),
               value: _stats.formattedDownlink,
               total: _stats.formattedDownlinkTotal,
               color: const Color(0xFF00D9FF),
@@ -1086,7 +1146,7 @@ class _HomePageState extends State<HomePage>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Total Traffic',
+                      context.tr('Total Traffic'),
                       style: TextStyle(color: Colors.grey[400], fontSize: 12),
                     ),
                     const SizedBox(height: 4),
@@ -1143,9 +1203,10 @@ class _HomePageState extends State<HomePage>
                 onPressed: () async {
                   await widget.v2rayBox.resetTotalTraffic();
                   await _loadTraffic();
-                  _snack('Total traffic reset');
+                  if (!mounted) return;
+                  _snack(context.tr('Total traffic reset'));
                 },
-                tooltip: 'Reset',
+                tooltip: context.tr('Reset'),
                 iconSize: 20,
               ),
             ],
@@ -1165,13 +1226,13 @@ class _HomePageState extends State<HomePage>
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                '节点',
+                context.tr('Nodes'),
                 style: Theme.of(
                   context,
                 ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
               ),
               Text(
-                '${_configs.length} items',
+                context.tr('{count} items', {'count': '${_configs.length}'}),
                 style: TextStyle(color: Colors.grey[500], fontSize: 12),
               ),
             ],
@@ -1186,14 +1247,14 @@ class _HomePageState extends State<HomePage>
                     Icon(Icons.cloud_off, size: 64, color: Colors.grey[600]),
                     const SizedBox(height: 16),
                     Text(
-                      '还没有添加节点',
+                      context.tr('No configs added'),
                       style: TextStyle(color: Colors.grey[400], fontSize: 16),
                     ),
                     const SizedBox(height: 8),
                     TextButton.icon(
                       onPressed: _addFromClipboard,
                       icon: const Icon(Icons.add),
-                      label: const Text('从剪贴板导入'),
+                      label: Text(context.tr('From Clipboard')),
                     ),
                   ],
                 ),
@@ -1272,7 +1333,7 @@ class _StatTile extends StatelessWidget {
               ),
             ),
             Text(
-              'Total: $total',
+              context.tr('Total: {total}', {'total': '$total'}),
               style: TextStyle(color: Colors.grey[500], fontSize: 11),
             ),
           ],
@@ -1377,7 +1438,9 @@ class _ConfigTile extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    config.pingDisplay,
+                    config.pingDisplay == 'Timeout'
+                        ? context.tr('Timeout')
+                        : config.pingDisplay,
                     style: TextStyle(
                       color: _pingColor(config.ping),
                       fontSize: 12,
@@ -1405,52 +1468,52 @@ class _ConfigTile extends StatelessWidget {
                   }
                 },
                 itemBuilder: (_) => [
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'ping',
                     child: ListTile(
                       leading: Icon(Icons.speed),
-                      title: Text('Ping'),
+                      title: Text(context.tr('Ping')),
                       dense: true,
                     ),
                   ),
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'json',
                     child: ListTile(
                       leading: Icon(Icons.code),
-                      title: Text('View / Edit JSON'),
+                      title: Text(context.tr('View / Edit JSON')),
                       dense: true,
                     ),
                   ),
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'qr',
                     child: ListTile(
                       leading: Icon(Icons.qr_code),
-                      title: Text('Show QR Code'),
+                      title: Text(context.tr('Show QR Code')),
                       dense: true,
                     ),
                   ),
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'share',
                     child: ListTile(
                       leading: Icon(Icons.share),
-                      title: Text('Share'),
+                      title: Text(context.tr('Share')),
                       dense: true,
                     ),
                   ),
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'copy',
                     child: ListTile(
                       leading: Icon(Icons.copy),
-                      title: Text('Copy Link'),
+                      title: Text(context.tr('Copy Link')),
                       dense: true,
                     ),
                   ),
-                  const PopupMenuItem(
+                  PopupMenuItem(
                     value: 'delete',
                     child: ListTile(
                       leading: Icon(Icons.delete, color: Colors.red),
                       title: Text(
-                        'Delete',
+                        context.tr('Delete'),
                         style: TextStyle(color: Colors.red),
                       ),
                       dense: true,
@@ -1521,7 +1584,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Scan QR Code'),
+        title: Text(context.tr('Scan QR Code')),
         backgroundColor: Colors.transparent,
       ),
       body: MobileScanner(
