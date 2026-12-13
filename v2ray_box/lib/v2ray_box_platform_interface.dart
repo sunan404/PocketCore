@@ -195,8 +195,11 @@ abstract class V2rayBoxPlatform extends PlatformInterface {
     throw UnimplementedError('checkConfigJson() has not been implemented.');
   }
 
-  /// Start VPN with raw Xray JSON config (bypassing link parsing)
-  Future<bool> startWithJson(String configJson, String name) {
+  /// Resolve the engine used by the native config generator.
+  Future<String> resolveEngine(String link) async {
+    throw UnimplementedError('resolveEngine() has not been implemented.');
+  }
+  Future<bool> startWithJson(String configJson, String name, {String? engine}) {
     throw UnimplementedError('startWithJson() has not been implemented.');
   }
 

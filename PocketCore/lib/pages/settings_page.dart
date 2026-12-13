@@ -77,12 +77,13 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _loadApps() async {
     try {
       final apps = await widget.v2rayBox.getInstalledApps();
-      if (mounted)
+      if (mounted) {
         setState(() {
           _apps = apps;
           _filteredApps = apps;
           _loadingApps = false;
         });
+      }
     } catch (_) {
       if (mounted) setState(() => _loadingApps = false);
     }
@@ -146,32 +147,23 @@ class _SettingsPageState extends State<SettingsPage> {
           SliverPadding(
             padding: const EdgeInsets.all(16),
             sliver: SliverToBoxAdapter(
-              child: _buildSection(context.tr('Language'), [
-                RadioListTile<String>(
-                  title: Text(context.tr('System default')),
-                  value: 'system',
-                  groupValue: widget.language,
-                  onChanged: (value) {
-                    if (value != null) widget.onLanguageChanged(value);
-                  },
-                ),
-                RadioListTile<String>(
-                  title: const Text('简体中文'),
-                  value: 'zh',
-                  groupValue: widget.language,
-                  onChanged: (value) {
-                    if (value != null) widget.onLanguageChanged(value);
-                  },
-                ),
-                RadioListTile<String>(
-                  title: const Text('English'),
-                  value: 'en',
-                  groupValue: widget.language,
-                  onChanged: (value) {
-                    if (value != null) widget.onLanguageChanged(value);
-                  },
-                ),
-              ]),
+              child: RadioGroup<String>(
+                groupValue: widget.language,
+                onChanged: (value) {
+                  if (value != null) widget.onLanguageChanged(value);
+                },
+                child: _buildSection(context.tr('Language'), [
+                  RadioListTile<String>(
+                    title: Text(context.tr('System default')),
+                    value: 'system',
+                  ),
+                  RadioListTile<String>(title: const Text('简体中文'), value: 'zh'),
+                  RadioListTile<String>(
+                    title: const Text('English'),
+                    value: 'en',
+                  ),
+                ]),
+              ),
             ),
           ),
 
@@ -179,18 +171,28 @@ class _SettingsPageState extends State<SettingsPage> {
           SliverPadding(
             padding: const EdgeInsets.all(16),
             sliver: SliverToBoxAdapter(
-              child: _buildSection(context.tr('Connection Mode'), [
-                _buildRadioTile(
-                  context.tr('VPN'),
-                  context.tr('Route all traffic through VPN tunnel'),
-                  VpnMode.vpn,
-                ),
-                _buildRadioTile(
-                  context.tr('Proxy'),
-                  context.tr('Use as local proxy only'),
-                  VpnMode.proxy,
-                ),
-              ]),
+              child: RadioGroup<VpnMode>(
+                groupValue: _mode,
+                onChanged: (v) async {
+                  if (v != null) {
+                    await widget.v2rayBox.setServiceMode(v);
+                    if (!mounted) return;
+                    setState(() => _mode = v);
+                  }
+                },
+                child: _buildSection(context.tr('Connection Mode'), [
+                  _buildRadioTile(
+                    context.tr('VPN'),
+                    context.tr('Route all traffic through VPN tunnel'),
+                    VpnMode.vpn,
+                  ),
+                  _buildRadioTile(
+                    context.tr('Proxy'),
+                    context.tr('Use as local proxy only'),
+                    VpnMode.proxy,
+                  ),
+                ]),
+              ),
             ),
           ),
 
@@ -230,18 +232,42 @@ class _SettingsPageState extends State<SettingsPage> {
             SliverPadding(
               padding: const EdgeInsets.all(16),
               sliver: SliverToBoxAdapter(
-                child: _buildSection(context.tr('Per-App Proxy'), [
-                  _buildPerAppTile(
-                    context.tr('Off'),
-                    context.tr('All apps use VPN'),
-                    PerAppProxyMode.off,
-                  ),
-                  _buildPerAppTile(
-                    context.tr('Exclude'),
-                    context.tr('Selected apps bypass VPN'),
-                    PerAppProxyMode.exclude,
-                  ),
-                ]),
+                child: RadioGroup<PerAppProxyMode>(
+                  groupValue: _perAppMode,
+                  onChanged: (v) async {
+                    if (v != null) {
+                      await widget.v2rayBox.setPerAppProxyMode(v);
+                      if (v != PerAppProxyMode.off) {
+                        final list = await widget.v2rayBox.getPerAppProxyList(
+                          v,
+                        );
+                        if (!mounted) return;
+                        setState(() {
+                          _perAppMode = v;
+                          _selectedApps = list.toSet();
+                        });
+                      } else {
+                        if (!mounted) return;
+                        setState(() {
+                          _perAppMode = v;
+                          _selectedApps.clear();
+                        });
+                      }
+                    }
+                  },
+                  child: _buildSection(context.tr('Per-App Proxy'), [
+                    _buildPerAppTile(
+                      context.tr('Off'),
+                      context.tr('All apps use VPN'),
+                      PerAppProxyMode.off,
+                    ),
+                    _buildPerAppTile(
+                      context.tr('Exclude'),
+                      context.tr('Selected apps bypass VPN'),
+                      PerAppProxyMode.exclude,
+                    ),
+                  ]),
+                ),
               ),
             ),
 
@@ -458,7 +484,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: engineColor.withOpacity(0.2),
+                    color: engineColor.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(Icons.memory, color: engineColor, size: 24),
@@ -502,7 +528,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF2ED573).withOpacity(0.2),
+                      color: const Color(0xFF2ED573).withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Text(
@@ -556,7 +582,7 @@ class _SettingsPageState extends State<SettingsPage> {
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(vertical: 14),
         decoration: BoxDecoration(
-          color: selected ? color.withOpacity(0.2) : Colors.transparent,
+          color: selected ? color.withValues(alpha: 0.2) : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: selected ? color : Colors.grey[700]!,
@@ -610,13 +636,6 @@ class _SettingsPageState extends State<SettingsPage> {
         style: TextStyle(color: Colors.grey[400], fontSize: 12),
       ),
       value: value,
-      groupValue: _mode,
-      onChanged: (v) async {
-        if (v != null) {
-          await widget.v2rayBox.setServiceMode(v);
-          setState(() => _mode = v);
-        }
-      },
     );
   }
 
@@ -632,24 +651,6 @@ class _SettingsPageState extends State<SettingsPage> {
         style: TextStyle(color: Colors.grey[400], fontSize: 12),
       ),
       value: value,
-      groupValue: _perAppMode,
-      onChanged: (v) async {
-        if (v != null) {
-          await widget.v2rayBox.setPerAppProxyMode(v);
-          if (v != PerAppProxyMode.off) {
-            final list = await widget.v2rayBox.getPerAppProxyList(v);
-            setState(() {
-              _perAppMode = v;
-              _selectedApps = list.toSet();
-            });
-          } else {
-            setState(() {
-              _perAppMode = v;
-              _selectedApps.clear();
-            });
-          }
-        }
-      },
     );
   }
 

@@ -71,6 +71,8 @@ void main() {
           return {'core': 'xray', 'engine': 'xray-core', 'version': '26.2.6'};
         case 'set_core_engine':
           return true;
+        case 'resolve_engine':
+          return 'singbox';
         case 'get_core_engine':
           return 'xray';
         case 'check_config_json':
@@ -261,6 +263,13 @@ void main() {
   group('MethodChannel config utilities', () {
     test('checkConfigJson', () async {
       expect(await platform.checkConfigJson('{}'), '');
+    });
+
+    test('edited config keeps the resolved engine', () async {
+      final engine = await platform.resolveEngine('hy2://demo@example.com:443');
+      expect(engine, 'singbox');
+      expect(await platform.startWithJson('{}', 'test', engine: engine), isTrue);
+      expect(log.last.arguments['engine'], 'singbox');
     });
 
     test('startWithJson', () async {

@@ -2,6 +2,7 @@ package com.example.v2ray_box.utils
 
 import android.net.Uri
 import android.util.Log
+import com.example.v2ray_box.Settings
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import java.net.URLDecoder
@@ -20,7 +21,7 @@ object SingboxConfigParser {
         val outbound = parseLink(link) ?: throw Exception("Invalid or unsupported config link")
 
         val config = mutableMapOf<String, Any>(
-            "log" to mapOf("level" to "warn", "timestamp" to false),
+            "log" to mapOf("level" to if (Settings.debugMode) "debug" else "warn", "timestamp" to true),
             "dns" to buildDns(),
             "inbounds" to buildInbounds(enableTun),
             "outbounds" to listOf(

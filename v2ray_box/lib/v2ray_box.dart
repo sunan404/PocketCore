@@ -126,7 +126,7 @@ class V2rayBox {
   }
 
   /// Request VPN permission
-  /// Returns true if permission was already granted, false if permission dialog was shown
+  /// On Android, waits for the user decision when permission is required.
   Future<bool> requestVpnPermission() {
     return V2rayBoxPlatform.instance.requestVpnPermission();
   }
@@ -253,10 +253,12 @@ class V2rayBox {
     return V2rayBoxPlatform.instance.checkConfigJson(configJson);
   }
 
-  /// Start VPN with a raw Xray JSON config (bypasses link parsing)
-  /// Useful when you want to edit the config before connecting
-  Future<bool> connectWithJson(String configJson, {String name = ''}) {
-    return V2rayBoxPlatform.instance.startWithJson(configJson, name);
+  Future<String> resolveEngine(String link) =>
+      V2rayBoxPlatform.instance.resolveEngine(link);
+
+  /// Start with an edited config using the same engine as the generated config.
+  Future<bool> connectWithJson(String configJson, {String name = '', String? engine}) {
+    return V2rayBoxPlatform.instance.startWithJson(configJson, name, engine: engine);
   }
 
   /// Get current log buffer

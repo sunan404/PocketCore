@@ -71,7 +71,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
-    PluginRegistry.ActivityResultListener, ServiceConnection.Callback, CommandClient.Handler {
+    PluginRegistry.ActivityResultListener, PluginRegistry.RequestPermissionsResultListener,
+    ServiceConnection.Callback, CommandClient.Handler {
 
     private lateinit var methodChannel: MethodChannel
     private lateinit var statusChannel: EventChannel
@@ -81,6 +82,8 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
     private lateinit var logsChannel: EventChannel
 
     private var activity: Activity? = null
+    private var vpnPermissionResult: Result? = null
+    private var notificationStartToken: Long? = null
     private var connection: ServiceConnection? = null
     private var scope: CoroutineScope = GlobalScope
 
@@ -150,6 +153,7 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
         private const val SERVICE_RESTART_SETTLE_MS = 400L
 
         const val VPN_PERMISSION_REQUEST_CODE = 1001
+        private const val VPN_PREFLIGHT_REQUEST_CODE = 1002
         const val NOTIFICATION_PERMISSION_REQUEST_CODE = 1010
 
         var applicationContext: Context? = null
@@ -336,6 +340,7 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
         activity = binding.activity
         binding.addActivityResultListener(this)
+        binding.addRequestPermissionsResultListener(this)
         connection = ServiceConnection(activity!!, this)
         connection?.reconnect()
     }
@@ -347,9 +352,13 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
         activity = binding.activity
         binding.addActivityResultListener(this)
+        binding.addRequestPermissionsResultListener(this)
     }
 
     override fun onDetachedFromActivity() {
+        vpnPermissionResult?.success(false)
+        vpnPermissionResult = null
+        notificationStartToken = null
         cancelActivePing("activity detached")
         connection?.disconnect()
         connection = null
@@ -493,6 +502,8 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                         val runtimeEngine = CoreCompatibility.resolveEngineForLink(Settings.coreEngine, configLink)
                         val config = BoxService.buildConfig(context, configLink, runtimeEngine)
                         success(config)
+                    }.onFailure { cause ->
+                        result.error("CORE_REQUEST_FAILED", cause.message ?: "Core request failed", null)
                     }
                 }
             }
@@ -533,6 +544,8 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                         }
                         startService()
                         success(true)
+                    }.onFailure { cause ->
+                        result.error("CORE_REQUEST_FAILED", cause.message ?: "Core request failed", null)
                     }
                 }
             }
@@ -547,11 +560,18 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                         }
                         val intent = VpnService.prepare(act)
                         if (intent != null) {
-                            act.startActivityForResult(intent, VPN_PERMISSION_REQUEST_CODE)
-                            success(false)
+                            // Flutter still has to write the selected profile. Only reply here.
+                            if (vpnPermissionResult != null) {
+                                success(false)
+                                return@runCatching
+                            }
+                            act.startActivityForResult(intent, VPN_PREFLIGHT_REQUEST_CODE)
+                            vpnPermissionResult = result
                         } else {
                             success(true)
                         }
+                    }.onFailure { cause ->
+                        result.error("CORE_REQUEST_FAILED", cause.message ?: "Core request failed", null)
                     }
                 }
             }
@@ -566,6 +586,8 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                         }
                         val intent = VpnService.prepare(act)
                         success(intent == null)
+                    }.onFailure { cause ->
+                        result.error("CORE_REQUEST_FAILED", cause.message ?: "Core request failed", null)
                     }
                 }
             }
@@ -882,6 +904,10 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                 result.success(Settings.coreEngine)
             }
 
+            "resolve_engine" -> {
+                result.success(CoreCompatibility.resolveEngineForLink(Settings.coreEngine, call.arguments as String))
+            }
+
             "check_config_json" -> {
                 scope.launch(Dispatchers.IO) {
                     result.runCatching {
@@ -915,10 +941,12 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                             return@runCatching
                         }
 
-                        val configPath = BoxService.writeJsonConfigFile(context, configJson)
+                        val engine = args["engine"] as? String ?: Settings.coreEngine
+                        require(engine == CoreEngine.SINGBOX || engine == CoreEngine.XRAY)
+                        val configPath = BoxService.writeJsonConfigFile(context, configJson, engine)
                         Settings.activeConfigPath = configPath
                         Settings.activeProfileName = name
-                        Settings.activeRuntimeEngine = Settings.coreEngine
+                        Settings.activeRuntimeEngine = engine
 
                         if (!isServiceActionCurrent(actionToken)) {
                             Log.d(TAG, "start_with_json cancelled before service launch")
@@ -939,6 +967,8 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
                         }
                         startService()
                         success(true)
+                    }.onFailure { cause ->
+                        result.error("CORE_REQUEST_FAILED", cause.message ?: "Core request failed", null)
                     }
                 }
             }
@@ -1127,7 +1157,13 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
 
     private fun startService() {
         if (!checkNotificationPermission()) {
-            grantNotificationPermission()
+            val token = serviceActionToken.get()
+            scope.launch(Dispatchers.Main) {
+                if (isServiceActionCurrent(token)) {
+                    notificationStartToken = token
+                    grantNotificationPermission()
+                }
+            }
             return
         }
         scope.launch(Dispatchers.IO) {
@@ -1179,19 +1215,33 @@ class V2rayBoxPlugin : FlutterPlugin, MethodCallHandler, ActivityAware,
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ): Boolean {
+        if (requestCode != NOTIFICATION_PERMISSION_REQUEST_CODE) return false
+        val token = notificationStartToken ?: return true
+        notificationStartToken = null
+        if (!isServiceActionCurrent(token)) return true
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && checkNotificationPermission()) {
+            startService()
+        } else {
+            onServiceAlert(Alert.RequestNotificationPermission, null)
+        }
+        return true
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == VPN_PREFLIGHT_REQUEST_CODE) {
+            val reply = vpnPermissionResult
+            vpnPermissionResult = null
+            reply?.success(resultCode == Activity.RESULT_OK)
+            return true
+        }
         if (requestCode == VPN_PERMISSION_REQUEST_CODE) {
             if (resultCode == Activity.RESULT_OK) {
                 startService()
             } else {
                 onServiceAlert(Alert.RequestVPNPermission, null)
-            }
-            return true
-        } else if (requestCode == NOTIFICATION_PERMISSION_REQUEST_CODE) {
-            if (resultCode == Activity.RESULT_OK) {
-                startService()
-            } else {
-                onServiceAlert(Alert.RequestNotificationPermission, null)
             }
             return true
         }

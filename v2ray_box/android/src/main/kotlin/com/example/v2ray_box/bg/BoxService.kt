@@ -119,7 +119,7 @@ class BoxService(
             val proxyOnly = Settings.serviceMode == ServiceMode.PROXY
             val engine = resolveRuntimeEngineForLink(configLink, preferredEngine)
             return if (engine == CoreEngine.SINGBOX) {
-                SingboxConfigParser.buildSingboxConfig(configLink, !proxyOnly)
+                SingboxConfigParser.buildSingboxConfig(configLink, false)
             } else {
                 buildXrayConfigWithLibParserFallback(context, configLink, proxyOnly)
             }
@@ -130,31 +130,8 @@ class BoxService(
             configLink: String,
             preferredEngine: String = Settings.coreEngine
         ): String {
-            val wDir = getWorkingDir(context)
-            val proxyOnly = Settings.serviceMode == ServiceMode.PROXY
             val engine = resolveRuntimeEngineForLink(configLink, preferredEngine)
-
-            if (engine == CoreEngine.SINGBOX) {
-                val config = SingboxConfigParser.buildSingboxConfig(configLink, false)
-                val configFile = File(wDir, "singbox_config.json")
-                configFile.writeText(config)
-                Log.d(TAG, "Sing-box config written to: ${configFile.absolutePath}")
-
-                if (!proxyOnly) {
-                    val bridgeConfig = buildXrayTunBridge(context)
-                    val bridgeFile = File(wDir, "active_config.json")
-                    bridgeFile.writeText(bridgeConfig)
-                    Log.d(TAG, "Xray TUN bridge config written")
-                }
-
-                return configFile.absolutePath
-            } else {
-                val config = buildXrayConfigWithLibParserFallback(context, configLink, proxyOnly)
-                val configFile = File(wDir, "active_config.json")
-                configFile.writeText(config)
-                Log.d(TAG, "Config written to: ${configFile.absolutePath}")
-                return configFile.absolutePath
-            }
+            return writeJsonConfigFile(context, buildConfig(context, configLink, engine), engine)
         }
 
         private fun buildXrayTunBridge(context: Context): String {
@@ -251,9 +228,14 @@ class BoxService(
             return com.google.gson.Gson().toJson(config)
         }
 
-        fun writeJsonConfigFile(context: Context, configJson: String): String {
+        fun writeJsonConfigFile(context: Context, configJson: String, engine: String): String {
             val wDir = getWorkingDir(context)
-            val configFile = File(wDir, "active_config.json")
+            // In VPN mode Xray owns the TUN. Keep its bridge separate from sing-box.
+            val singbox = engine == CoreEngine.SINGBOX
+            if (singbox && Settings.serviceMode == ServiceMode.VPN) {
+                File(wDir, "active_config.json").writeText(buildXrayTunBridge(context))
+            }
+            val configFile = File(wDir, if (singbox) "singbox_config.json" else "active_config.json")
             configFile.writeText(configJson)
             Log.d(TAG, "JSON config written to: ${configFile.absolutePath}")
             return configFile.absolutePath

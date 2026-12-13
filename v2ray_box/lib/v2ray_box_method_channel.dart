@@ -334,10 +334,16 @@ class MethodChannelV2rayBox extends V2rayBoxPlatform {
   }
 
   @override
-  Future<bool> startWithJson(String configJson, String name) async {
+  Future<String> resolveEngine(String link) async {
+    return (await methodChannel.invokeMethod<String>('resolve_engine', link))!;
+  }
+
+  @override
+  Future<bool> startWithJson(String configJson, String name, {String? engine}) async {
     final result = await methodChannel.invokeMethod<bool>('start_with_json', {
       'config': configJson,
       'name': name,
+      if (engine != null) 'engine': engine,
     });
     return result ?? false;
   }

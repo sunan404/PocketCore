@@ -142,7 +142,7 @@ class _MainShellState extends State<MainShell> {
     }
 
     final pages = [
-      HomePage(v2rayBox: _v2rayBox),
+      HomePage(v2rayBox: _v2rayBox, visible: _currentIndex == 0),
       LogsPage(v2rayBox: _v2rayBox),
       SettingsPage(
         v2rayBox: _v2rayBox,
@@ -157,7 +157,7 @@ class _MainShellState extends State<MainShell> {
         selectedIndex: _currentIndex,
         onDestinationSelected: (i) => setState(() => _currentIndex = i),
         backgroundColor: const Color(0xFF1A1A2E),
-        indicatorColor: const Color(0xFF6C5CE7).withOpacity(0.3),
+        indicatorColor: const Color(0xFF6C5CE7).withValues(alpha: 0.3),
         destinations: [
           NavigationDestination(
             icon: const Icon(Icons.home_outlined),

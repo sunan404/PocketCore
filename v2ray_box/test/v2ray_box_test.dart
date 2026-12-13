@@ -160,7 +160,10 @@ class MockV2rayBoxPlatform
   Future<String> checkConfigJson(String configJson) async => '';
 
   @override
-  Future<bool> startWithJson(String configJson, String name) async => true;
+  Future<String> resolveEngine(String link) async => _coreEngine;
+
+  @override
+  Future<bool> startWithJson(String configJson, String name, {String? engine}) async => true;
 
   @override
   Future<List<String>> getLogs() async => ['log line 1', 'log line 2'];

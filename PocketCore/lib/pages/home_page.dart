@@ -1,6 +1,4 @@
-import '../localization.dart';
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,11 +9,14 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:v2ray_box/v2ray_box.dart';
 
+import '../localization.dart';
+import '../node_library.dart';
 import 'config_editor_page.dart';
 
 class HomePage extends StatefulWidget {
   final V2rayBox v2rayBox;
-  const HomePage({super.key, required this.v2rayBox});
+  final bool visible;
+  const HomePage({super.key, required this.v2rayBox, this.visible = true});
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -29,10 +30,18 @@ class _HomePageState extends State<HomePage>
   String _coreEngine = 'xray';
   TotalTraffic _totalTraffic = const TotalTraffic();
 
+  NodeLibrary _library = NodeLibrary.empty();
+  bool _importing = false;
+  bool _writing = false;
+  bool _loaded = false;
+  final _search = TextEditingController();
+  int? _source;
+  bool _sortByPing = false;
   List<VpnConfig> _configs = [];
   VpnConfig? _selectedConfig;
 
   StreamSubscription<VpnStatus>? _statusSub;
+  StreamSubscription<Map<String, dynamic>>? _alertSub;
   StreamSubscription<VpnStats>? _statsSub;
   StreamSubscription<Map<String, dynamic>>? _pingResultsSub;
   Timer? _trafficTimer;
@@ -59,17 +68,27 @@ class _HomePageState extends State<HomePage>
     _load();
   }
 
+  @override
+  void didUpdateWidget(HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible && !oldWidget.visible) unawaited(_refreshRuntimeState());
+  }
+
   Future<void> _load() async {
     await _loadConfigs();
     await _refreshRuntimeState();
+    if (!mounted) return;
     _startWatching();
     if (mounted) setState(() {});
   }
 
   Future<void> _refreshRuntimeState() async {
     final mode = await widget.v2rayBox.getServiceMode();
-    final core = await widget.v2rayBox.getCoreEngine();
-    if (!mounted) return;
+    final link = _selectedConfig?.link;
+    final core = link == null
+        ? await widget.v2rayBox.getCoreEngine()
+        : await widget.v2rayBox.resolveEngine(link);
+    if (!mounted || link != _selectedConfig?.link) return;
     setState(() {
       _mode = mode;
       _coreEngine = core;
@@ -153,38 +172,62 @@ class _HomePageState extends State<HomePage>
     _snack(context.tr('{uri} copied', {'uri': uri}));
   }
 
+  void _install(NodeLibrary value) {
+    _library = value;
+    _configs = value.profiles.values.map((e) => e.config).toList();
+    _selectedConfig = _configs.where((node) => node.isSelected).firstOrNull;
+    if (!_library.subscriptions.containsKey(_source)) _source = null;
+  }
+
   Future<void> _loadConfigs() async {
     final prefs = await SharedPreferences.getInstance();
-    final json = prefs.getString('vpn_configs');
-    var hadTransientPing = false;
-    if (json != null) {
-      final List<dynamic> list = jsonDecode(json);
-      _configs = list.map((e) => VpnConfig.fromJson(e)).toList();
-      for (final c in _configs) {
-        if (c.ping == -2) {
-          c.ping = -1;
-          hadTransientPing = true;
-        }
-      }
-      for (var c in _configs) {
-        if (c.isSelected) {
-          _selectedConfig = c;
-          break;
-        }
-      }
-    }
-    if (hadTransientPing) {
-      await _saveConfigs();
+    if (!mounted) return;
+    try {
+      _install(NodeLibrary.decode(prefs.getString('vpn_configs')));
+      _loaded = true;
+    } catch (_) {
+      _snack(
+        context.tr('Cannot read saved nodes. Storage was left unchanged.'),
+      );
     }
   }
 
   Future<void> _saveConfigs() async {
+    if (_writing || !_loaded) return;
     final prefs = await SharedPreferences.getInstance();
-    final persistable = _configs
-        .map((e) => e.copyWith(ping: e.ping == -2 ? -1 : e.ping))
-        .map((e) => e.toJson())
-        .toList();
-    await prefs.setString('vpn_configs', jsonEncode(persistable));
+    if (!_writing &&
+        !await prefs.setString('vpn_configs', _library.encode()) &&
+        mounted) {
+      _snack(context.tr('Save failed'));
+    }
+  }
+
+  Future<bool> _commit(NodeLibrary next) async {
+    if (_writing || !_loaded || !mounted) return false;
+    if (_status != VpnStatus.stopped &&
+        _selectedConfig != null &&
+        !next.profiles.containsKey(_selectedConfig!.link)) {
+      _snack(context.tr('Disconnect before removing the active node.'));
+      return false;
+    }
+    _writing = true;
+    try {
+      await _cancelPingOperations();
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.setString('vpn_configs', next.encode())) {
+        throw StateError('Save failed');
+      }
+      if (!mounted) return false;
+      final before = _selectedConfig?.link;
+      setState(() => _install(next));
+      if (_selectedConfig?.link != before) unawaited(_refreshRuntimeState());
+      return true;
+    } catch (_) {
+      if (mounted) _snack(context.tr('Save failed'));
+      return false;
+    } finally {
+      _writing = false;
+    }
   }
 
   @override
@@ -230,6 +273,20 @@ class _HomePageState extends State<HomePage>
   }
 
   void _startWatching() {
+    _alertSub = widget.v2rayBox.watchAlerts().listen((event) {
+      if (!mounted) return;
+      if (event['status'] == 'Stopped') {
+        setState(() => _status = VpnStatus.stopped);
+      }
+      final notice = switch (event['alert']) {
+        'RequestNotificationPermission' => context.tr(
+          'Enable notifications for PocketCore and try again.',
+        ),
+        'RequestVPNPermission' => context.tr('VPN permission required'),
+        _ => event['message']?.toString() ?? context.tr('Failed to connect'),
+      };
+      _snack(notice);
+    });
     _statusSub = widget.v2rayBox.watchStatus().listen((s) {
       if (!mounted) return;
       setState(() => _status = s);
@@ -259,8 +316,10 @@ class _HomePageState extends State<HomePage>
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_cancelPingOperations(resetLoading: true, persist: false));
     _statusSub?.cancel();
+    _alertSub?.cancel();
     _statsSub?.cancel();
     _trafficTimer?.cancel();
+    _search.dispose();
     _pulseCtrl.dispose();
     super.dispose();
   }
@@ -276,123 +335,174 @@ class _HomePageState extends State<HomePage>
     await _importText(text);
   }
 
+  Future<bool> _confirm(String title, String message, String action) async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(title),
+            content: Text(message),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(context.tr('Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(action),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
   Future<void> _importText(String input) async {
-    var content = input.trim();
-    final address = Uri.tryParse(content);
-    if (address != null &&
-        (address.scheme == 'https' || address.scheme == 'http')) {
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 15);
-      try {
-        final request = await client.getUrl(address);
-        final response = await request.close().timeout(
-          const Duration(seconds: 20),
-        );
-        if (response.statusCode != 200) {
-          throw HttpException('HTTP ${response.statusCode}');
-        }
-        final bytes = <int>[];
-        await for (final chunk in response.timeout(
-          const Duration(seconds: 20),
-        )) {
-          bytes.addAll(chunk);
-          if (bytes.length > 2 * 1024 * 1024) {
-            throw const FormatException('Subscription is too large');
-          }
-        }
-        content = utf8.decode(bytes).trim();
-      } catch (error) {
-        if (mounted) {
-          final detail =
-              error is FormatException &&
-                  error.message == 'Subscription is too large'
-              ? context.tr('Subscription is too large')
-              : '$error';
-          _snack(
-            context.tr('Subscription download failed: {error}', {
-              'error': detail,
-            }),
-          );
-        }
+    if (_importing || _writing || !_loaded) return;
+    final text = input.trim();
+    final uri = text.contains(RegExp(r'[\r\n]')) ? null : Uri.tryParse(text);
+    final address =
+        uri != null &&
+            uri.host.isNotEmpty &&
+            (uri.scheme == 'https' || uri.scheme == 'http')
+        ? uri
+        : null;
+    setState(() => _importing = true);
+    try {
+      if (address?.scheme == 'http' &&
+          !await _confirm(
+            'HTTP',
+            context.tr('This address uses unencrypted HTTP. Continue?'),
+            context.tr('Continue'),
+          )) {
         return;
-      } finally {
-        client.close(force: true);
       }
-    }
-
-    if (!content.contains('://')) {
-      try {
-        content = utf8.decode(
-          base64Url.decode(
-            base64Url.normalize(content.replaceAll(RegExp(r'\s'), '')),
+      final content = address == null
+          ? text
+          : await downloadSubscription(address);
+      if (!mounted) return;
+      final parsed = ParsedNodes.parse(content);
+      final url = address?.toString();
+      final existing = url == null ? null : _library.sourceFor(url);
+      final next = _library.update(parsed, url: url);
+      final added = next.profiles.keys
+          .where((k) => !_library.profiles.containsKey(k))
+          .length;
+      final removed = _library.profiles.length + added - next.profiles.length;
+      final manualAdded = parsed.nodes.keys
+          .where(
+            (link) => !(_library.profiles[link]?.sources.contains(0) ?? false),
+          )
+          .length;
+      if (url == null && manualAdded == 0) {
+        _snack(context.tr('All nodes are already saved.'));
+        return;
+      }
+      final source = url == null ? null : next.sourceFor(url);
+      final updating = existing != null;
+      var name = next.subscriptions[source]?.name ?? '';
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(
+            context.tr(updating ? 'Update subscription' : 'Import preview'),
           ),
-        );
-      } catch (_) {
-        if (mounted)
-          _snack(
-            context.tr(
-              'Unsupported subscription content. Use a list of links or a Base64 list.',
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (address != null) ...[
+                TextFormField(
+                  initialValue: name,
+                  maxLength: 48,
+                  onChanged: (value) => name = value.trim(),
+                  decoration: InputDecoration(
+                    labelText: context.tr('Subscription name'),
+                  ),
+                ),
+                Text(
+                  context.tr(
+                    'The address is saved locally for manual updates.',
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Text(
+                context.tr('{valid} valid · {skip} skipped', {
+                  'valid': '${parsed.nodes.length}',
+                  'skip': '${parsed.skipped}',
+                }),
+              ),
+              Text(
+                context.tr('{add} new · {remove} removed', {
+                  'add': '$added',
+                  'remove': '$removed',
+                }),
+              ),
+              if (removed > 0)
+                Text(
+                  context.tr('Removed nodes also lose their saved JSON.'),
+                  style: const TextStyle(color: Colors.orangeAccent),
+                ),
+              if (url == null && manualAdded > added)
+                Text(
+                  context.tr(
+                    'Matching subscription nodes will also be kept manually.',
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(context.tr('Cancel')),
             ),
-          );
-        return;
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(context.tr(updating ? 'Update' : 'Import')),
+            ),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+      if (source != null) {
+        next.subscriptions[source] = Subscription(
+          url!,
+          DateTime.now(),
+          name.isEmpty ? address!.host : name,
+        );
       }
+      if (await _commit(next) && mounted) {
+        setState(() {
+          _search.clear();
+          _source = source;
+        });
+        _snack(
+          context.tr(updating ? 'Subscription updated' : 'Import complete'),
+        );
+      }
+    } on ImportFailure catch (error) {
+      if (mounted) _snack(context.tr(error.message));
+    } finally {
+      if (mounted) setState(() => _importing = false);
     }
+  }
 
-    final imported = <VpnConfig>[];
-    var skipped = 0;
-    for (final line in const LineSplitter().convert(content)) {
-      final link = line.trim();
-      if (link.isEmpty || link.startsWith('#')) continue;
-      if (!widget.v2rayBox.isValidConfigLink(link) ||
-          _configs.any((config) => config.link == link) ||
-          imported.any((config) => config.link == link)) {
-        skipped++;
-        continue;
-      }
-      try {
-        imported.add(widget.v2rayBox.parseConfigLink(link));
-      } catch (_) {
-        skipped++;
-      }
-    }
-    if (!mounted) return;
-    if (imported.isEmpty) {
-      _snack(
-        context.tr(
-          'No new nodes found. The subscription format may not be supported.',
-        ),
-      );
-      return;
-    }
-    final accepted = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(context.tr('Import preview')),
-        content: Text(
-          context.tr('Found {count} new nodes; skipped {skipped}.', {
-            'count': '${imported.length}',
-            'skipped': '$skipped',
-          }),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(context.tr('Cancel')),
+  Future<void> _removeSubscription(int id) async {
+    if (_importing || _writing) return;
+    final next = _library.removeSource(id);
+    final removed = _configs.length - next.profiles.length;
+    if (await _confirm(
+          context.tr('Remove subscription?'),
+          context.tr(
+            'Remove {name} and {count} exclusive nodes with their saved JSON? Shared and manual nodes stay.',
+            {'name': _library.subscriptions[id]!.name, 'count': '$removed'},
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(context.tr('Import')),
-          ),
-        ],
-      ),
-    );
-    if (accepted != true || !mounted) return;
-    setState(() => _configs.addAll(imported));
-    await _saveConfigs();
-    if (mounted)
-      _snack(
-        context.tr('Imported {count} nodes', {'count': '${imported.length}'}),
-      );
+          context.tr('Delete'),
+        ) &&
+        mounted) {
+      await _commit(next);
+    }
   }
 
   Future<void> _addFromQrScan() async {
@@ -405,13 +515,15 @@ class _HomePageState extends State<HomePage>
   }
 
   Future<void> _addFromTextInput() async {
-    final ctrl = TextEditingController();
+    var input = '';
     final link = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(context.tr('Add subscription or node')),
         content: TextField(
-          controller: ctrl,
+          onChanged: (value) => input = value,
+          autocorrect: false,
+          enableSuggestions: false,
           maxLines: 5,
           decoration: InputDecoration(
             hintText: context.tr('https://... or vless://...'),
@@ -424,7 +536,7 @@ class _HomePageState extends State<HomePage>
             child: Text(context.tr('Cancel')),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            onPressed: () => Navigator.pop(ctx, input.trim()),
             child: Text(context.tr('Import')),
           ),
         ],
@@ -435,7 +547,8 @@ class _HomePageState extends State<HomePage>
   }
 
   Future<void> _pingConfig(VpnConfig config) async {
-    await _cancelPingOperations(resetLoading: false, persist: false);
+    await _cancelPingOperations();
+    if (_writing || !mounted) return;
     final i = _configs.indexOf(config);
     if (i < 0) return;
     final runId = ++_pingRunId;
@@ -444,6 +557,11 @@ class _HomePageState extends State<HomePage>
       final latency = await widget.v2rayBox.ping(config.link);
       if (!mounted || runId != _pingRunId) return;
       setState(() => _configs[i].ping = latency);
+    } catch (_) {
+      if (mounted && runId == _pingRunId) {
+        setState(() => config.ping = -1);
+        _snack(context.tr('Latency test failed'));
+      }
     } finally {
       if (mounted && runId == _pingRunId) {
         await _saveConfigs();
@@ -452,7 +570,7 @@ class _HomePageState extends State<HomePage>
   }
 
   Future<void> _pingAll() async {
-    if (_configs.isEmpty) return;
+    if (_configs.isEmpty || _writing) return;
     if (_pingAllInProgress) return;
     await _cancelPingOperations(resetLoading: false, persist: false);
     final runId = ++_pingRunId;
@@ -470,44 +588,37 @@ class _HomePageState extends State<HomePage>
       final latency = (r['latency'] as num?)?.toInt() ?? -1;
       if (link != null && mounted) {
         setState(() {
-          var updated = false;
-          for (final cfg in _configs) {
-            if (cfg.link == link) {
-              cfg.ping = latency;
-              updated = true;
-            }
-          }
-          if (!updated) {
-            final idx = _configs.indexWhere((c) => c.link == link);
-            if (idx >= 0) _configs[idx].ping = latency;
-          }
+          _library.profiles[link]?.config.ping = latency;
         });
       }
     });
 
     try {
       await widget.v2rayBox.pingAll(_configs.map((c) => c.link).toList());
+    } catch (_) {
+      if (mounted && runId == _pingRunId) {
+        _snack(context.tr('Latency test failed'));
+      }
     } finally {
-      await _pingResultsSub?.cancel();
-      _pingResultsSub = null;
       if (runId == _pingRunId) {
+        await _pingResultsSub?.cancel();
+        _pingResultsSub = null;
         _pingAllInProgress = false;
-        var changed = false;
         for (final c in _configs) {
-          if (c.ping == -2) {
-            c.ping = -1;
-            changed = true;
-          }
+          if (c.ping == -2) c.ping = -1;
         }
-        if (changed && mounted) {
-          setState(() {});
-        }
+        if (mounted) setState(() {});
         await _saveConfigs();
       }
     }
   }
 
   void _selectConfig(VpnConfig config) {
+    if (_writing) return;
+    if (_status != VpnStatus.stopped) {
+      _snack(context.tr('Disconnect before switching nodes.'));
+      return;
+    }
     setState(() {
       for (var c in _configs) {
         c.isSelected = false;
@@ -515,31 +626,27 @@ class _HomePageState extends State<HomePage>
       config.isSelected = true;
       _selectedConfig = config;
     });
+    unawaited(_refreshRuntimeState());
     _saveConfigs();
   }
 
   Future<void> _deleteConfig(VpnConfig config) async {
-    setState(() {
-      _configs.remove(config);
-      if (_selectedConfig == config) _selectedConfig = null;
-    });
-    await _saveConfigs();
+    if (_importing || _writing) return;
+    if (await _confirm(
+          context.tr('Delete'),
+          context.tr(
+            'Delete {name} and its saved JSON? Subscription updates may add the node back.',
+            {'name': config.name},
+          ),
+          context.tr('Delete'),
+        ) &&
+        mounted) {
+      await _commit(_library.removeNode(config.link));
+    }
   }
 
   Future<void> _toggleConnection() async {
-    final runtimeMode = await widget.v2rayBox.getServiceMode();
-    final runtimeCore = await widget.v2rayBox.getCoreEngine();
-    if (!mounted) return;
-    if (mounted && (runtimeMode != _mode || runtimeCore != _coreEngine)) {
-      setState(() {
-        _mode = runtimeMode;
-        _coreEngine = runtimeCore;
-      });
-    } else {
-      _mode = runtimeMode;
-      _coreEngine = runtimeCore;
-    }
-
+    if (_writing) return;
     if (_status == VpnStatus.stopping) {
       return;
     }
@@ -548,7 +655,14 @@ class _HomePageState extends State<HomePage>
       if (mounted) {
         setState(() => _status = VpnStatus.stopping);
       }
-      await widget.v2rayBox.disconnect();
+      try {
+        final stopped = await widget.v2rayBox.disconnect();
+        if (!stopped && mounted) setState(() => _status = VpnStatus.started);
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _status = VpnStatus.started);
+        _snack(context.tr('Error: {error}', {'error': '$e'}));
+      }
     } else {
       if (_selectedConfig == null) {
         _snack(context.tr('Please select a config first'));
@@ -558,6 +672,10 @@ class _HomePageState extends State<HomePage>
         if (mounted) {
           setState(() => _status = VpnStatus.starting);
         }
+        await _refreshRuntimeState();
+        if (!mounted || _status != VpnStatus.starting) return;
+        final runtimeMode = _mode;
+        final engine = _coreEngine;
         if (runtimeMode == VpnMode.vpn) {
           final has = await widget.v2rayBox.checkVpnPermission();
           if (!has) {
@@ -572,19 +690,32 @@ class _HomePageState extends State<HomePage>
             }
           }
         }
-        final err = await widget.v2rayBox.parseConfig(_selectedConfig!.link);
-        if (!mounted) return;
+        if (!mounted || _status != VpnStatus.starting) return;
+        final node = _selectedConfig!;
+        final profile = _library.profiles[node.link]!;
+        final custom = profile.edits['$engine/${runtimeMode.name}'];
+        final err = custom == null
+            ? await widget.v2rayBox.parseConfig(node.link)
+            : await widget.v2rayBox.checkConfigJson(custom);
+        if (!mounted || _status != VpnStatus.starting) return;
         if (err.isNotEmpty) {
           if (mounted) {
             setState(() => _status = VpnStatus.stopped);
           }
-          _snack(context.tr('Config error: {error}', {'error': '$err'}));
+          _snack(context.tr('Config error: {error}', {'error': err}));
           return;
         }
-        await widget.v2rayBox.connect(
-          _selectedConfig!.link,
-          name: _selectedConfig!.name,
-        );
+        final ok = custom == null
+            ? await widget.v2rayBox.connect(node.link, name: node.name)
+            : await widget.v2rayBox.connectWithJson(
+                custom,
+                name: node.name,
+                engine: engine,
+              );
+        if (!ok && mounted) {
+          setState(() => _status = VpnStatus.stopped);
+          _snack(context.tr('Failed to connect'));
+        }
       } catch (e) {
         if (!mounted) return;
         setState(() => _status = VpnStatus.stopped);
@@ -594,21 +725,50 @@ class _HomePageState extends State<HomePage>
   }
 
   Future<void> _viewConfigJson(VpnConfig config) async {
+    if (_importing || _writing) return;
     try {
-      final json = await widget.v2rayBox.generateConfig(config.link);
+      final engine = await widget.v2rayBox.resolveEngine(config.link);
+      final mode = await widget.v2rayBox.getServiceMode();
+      final scope = '$engine/${mode.name}';
+      final saved = _library.profiles[config.link]?.edits[scope];
+      final json = saved ?? await widget.v2rayBox.generateConfig(config.link);
       if (!mounted) return;
-      Navigator.push(
+      await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => ConfigEditorPage(
             v2rayBox: widget.v2rayBox,
             configJson: json,
             configName: config.name,
+            engine: engine,
+            mode: mode,
+            saved: saved != null,
+            onSave: (value) =>
+                _commit(_library.edit(config.link, scope, value)),
+            onConnect: (value) async {
+              if (_status != VpnStatus.stopped) {
+                _snack(context.tr('Disconnect before switching nodes.'));
+                return false;
+              }
+              if (mode == VpnMode.vpn &&
+                  !await widget.v2rayBox.checkVpnPermission() &&
+                  !await widget.v2rayBox.requestVpnPermission()) {
+                if (mounted) _snack(context.tr('VPN permission required'));
+                return false;
+              }
+              if (!mounted) return false;
+              _selectConfig(config);
+              return widget.v2rayBox.connectWithJson(
+                value,
+                name: config.name,
+                engine: engine,
+              );
+            },
           ),
         ),
       );
     } catch (e) {
-      _snack(context.tr('Error: {error}', {'error': '$e'}));
+      if (mounted) _snack(context.tr('Error: {error}', {'error': '$e'}));
     }
   }
 
@@ -669,22 +829,65 @@ class _HomePageState extends State<HomePage>
 
   @override
   Widget build(BuildContext context) {
+    final query = _search.text.trim().toLowerCase();
+    final nodes = _configs
+        .where(
+          (node) =>
+              (_source == null ||
+                  _library.profiles[node.link]!.sources.contains(_source)) &&
+              (query.isEmpty ||
+                  '${node.name} ${node.protocolDisplayName} ${node.server ?? ''}'
+                      .toLowerCase()
+                      .contains(query)),
+        )
+        .toList();
+    if (_sortByPing) {
+      int rank(VpnConfig node) => node.ping < 0 ? 1 << 31 : node.ping;
+      nodes.sort((a, b) => rank(a).compareTo(rank(b)));
+    }
     return SafeArea(
       child: Column(
         children: [
           _buildHeader(),
+          if (_importing) const LinearProgressIndicator(),
           Expanded(
-            child: SingleChildScrollView(
-              child: Column(
-                children: [
-                  _buildConnectionCard(),
-                  if (_mode == VpnMode.proxy) _buildProxyModeCard(),
-                  _buildStatsRow(),
-                  _buildTotalTrafficCard(),
-                  _buildConfigSection(),
-                  const SizedBox(height: 80),
-                ],
-              ),
+            child: CustomScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    children: [
+                      _buildConnectionCard(),
+                      if (_mode == VpnMode.proxy) _buildProxyModeCard(),
+                      _buildStatsRow(),
+                      _buildTotalTrafficCard(),
+                      _buildConfigSection(nodes.length),
+                    ],
+                  ),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverList.builder(
+                    itemCount: nodes.length,
+                    itemBuilder: (ctx, i) {
+                      final config = nodes[i];
+                      return _ConfigTile(
+                        config: config,
+                        edited:
+                            _library.profiles[config.link]!.edits.isNotEmpty,
+                        onTap: () => _selectConfig(config),
+                        onPing: () => _pingConfig(config),
+                        onDelete: () => _deleteConfig(config),
+                        onViewJson: () => _viewConfigJson(config),
+                        onShowQr: () => _showQrCode(config),
+                        onShare: () => _shareConfig(config),
+                        onCopyLink: () => _copyLink(config),
+                      );
+                    },
+                  ),
+                ),
+                const SliverToBoxAdapter(child: SizedBox(height: 48)),
+              ],
             ),
           ),
         ],
@@ -698,32 +901,47 @@ class _HomePageState extends State<HomePage>
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'PocketCore',
-                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    'PocketCore',
+                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
                 ),
-              ),
-              Text(
-                _mode == VpnMode.vpn
-                    ? context.tr('VPN mode')
-                    : context.tr('Local proxy mode'),
-                style: TextStyle(color: Colors.grey[400], fontSize: 14),
-              ),
-            ],
+                Text(
+                  [
+                    context.tr(
+                      _mode == VpnMode.vpn ? 'VPN mode' : 'Local proxy mode',
+                    ),
+                    _coreEngine == 'singbox' ? 'sing-box' : 'Xray',
+                    if (_library.profiles[_selectedConfig?.link]?.edits
+                            .containsKey('$_coreEngine/${_mode.name}') ==
+                        true)
+                      context.tr('Saved JSON'),
+                  ].join(' · '),
+                  style: TextStyle(color: Colors.grey[400], fontSize: 14),
+                ),
+              ],
+            ),
           ),
           Row(
             children: [
               IconButton(
-                icon: const Icon(Icons.refresh),
-                onPressed: _pingAll,
+                icon: const Icon(Icons.speed),
+                onPressed: _configs.isEmpty || _pingAllInProgress
+                    ? null
+                    : _pingAll,
                 tooltip: context.tr('Ping All'),
               ),
               PopupMenuButton<String>(
+                enabled: !_importing && _loaded,
                 icon: const Icon(Icons.add),
                 tooltip: context.tr('Add subscription or node'),
                 onSelected: (v) {
@@ -800,8 +1018,8 @@ class _HomePageState extends State<HomePage>
               gradient: isConnected
                   ? LinearGradient(
                       colors: [
-                        const Color(0xFF6C5CE7).withOpacity(0.3),
-                        const Color(0xFF00D9FF).withOpacity(0.1),
+                        const Color(0xFF6C5CE7).withValues(alpha: 0.3),
+                        const Color(0xFF00D9FF).withValues(alpha: 0.1),
                       ],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
@@ -819,7 +1037,7 @@ class _HomePageState extends State<HomePage>
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: statusColor.withOpacity(0.2),
+                          color: statusColor.withValues(alpha: 0.2),
                         ),
                         child: isTransitioning
                             ? SizedBox(
@@ -908,7 +1126,7 @@ class _HomePageState extends State<HomePage>
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFFFA502).withOpacity(0.2),
+                      color: const Color(0xFFFFA502).withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: const Icon(
@@ -969,7 +1187,7 @@ class _HomePageState extends State<HomePage>
                     vertical: 10,
                   ),
                   decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.16),
+                    color: Colors.black.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: Colors.white10),
                   ),
@@ -1131,7 +1349,7 @@ class _HomePageState extends State<HomePage>
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF2ED573).withOpacity(0.2),
+                  color: const Color(0xFF2ED573).withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: const Icon(
@@ -1216,64 +1434,110 @@ class _HomePageState extends State<HomePage>
     );
   }
 
-  Widget _buildConfigSection() {
+  Widget _buildConfigSection(int visible) {
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                context.tr('Nodes'),
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+          if (_library.subscriptions.isNotEmpty) ...[
+            Text(
+              context.tr('Subscriptions'),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 6),
+            for (final entry in _library.subscriptions.entries)
+              Card(
+                child: ListTile(
+                  contentPadding: const EdgeInsets.only(left: 14, right: 4),
+                  selectedColor: const Color(0xFF00D9FF),
+                  selected: _source == entry.key,
+                  onTap: () => setState(
+                    () => _source = _source == entry.key ? null : entry.key,
+                  ),
+                  title: Text(
+                    entry.value.name,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    '${context.tr('{count} items', {'count': '${_library.count(entry.key)}'})} · ${entry.value.updated.toLocal().toString().substring(0, 16)}',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: context.tr('Update subscription'),
+                        icon: const Icon(Icons.sync),
+                        onPressed: _importing
+                            ? null
+                            : () => _importText(entry.value.url),
+                      ),
+                      IconButton(
+                        tooltip: context.tr('Delete'),
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: _importing
+                            ? null
+                            : () => _removeSubscription(entry.key),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-              Text(
-                context.tr('{count} items', {'count': '${_configs.length}'}),
-                style: TextStyle(color: Colors.grey[500], fontSize: 12),
+            const SizedBox(height: 10),
+          ],
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${context.tr('Nodes')}  $visible / ${_configs.length}',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              if (_source != null)
+                TextButton(
+                  onPressed: () => setState(() => _source = null),
+                  child: Text(context.tr('Show all')),
+                ),
+              IconButton(
+                icon: const Icon(Icons.sort),
+                tooltip: context.tr('Sort by latency'),
+                isSelected: _sortByPing,
+                selectedIcon: const Icon(Icons.sort, color: Color(0xFF00D9FF)),
+                onPressed: () => setState(() => _sortByPing = !_sortByPing),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          if (_configs.isEmpty)
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.all(32),
-                child: Column(
-                  children: [
-                    Icon(Icons.cloud_off, size: 64, color: Colors.grey[600]),
-                    const SizedBox(height: 16),
-                    Text(
-                      context.tr('No configs added'),
-                      style: TextStyle(color: Colors.grey[400], fontSize: 16),
-                    ),
-                    const SizedBox(height: 8),
-                    TextButton.icon(
-                      onPressed: _addFromClipboard,
-                      icon: const Icon(Icons.add),
-                      label: Text(context.tr('From Clipboard')),
-                    ),
-                  ],
-                ),
+          if (_configs.isNotEmpty) ...[
+            TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: context.tr('Name, server or protocol'),
+                isDense: true,
+                prefixIcon: const Icon(Icons.search),
+                border: const OutlineInputBorder(),
+                suffixIcon: _search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => setState(_search.clear),
+                      ),
               ),
-            )
-          else
-            ...List.generate(_configs.length, (i) {
-              final config = _configs[i];
-              return _ConfigTile(
-                config: config,
-                onTap: () => _selectConfig(config),
-                onPing: () => _pingConfig(config),
-                onDelete: () => _deleteConfig(config),
-                onViewJson: () => _viewConfigJson(config),
-                onShowQr: () => _showQrCode(config),
-                onShare: () => _shareConfig(config),
-                onCopyLink: () => _copyLink(config),
-              );
-            }),
+            ),
+            if (visible == 0)
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(context.tr('No matching nodes')),
+              ),
+          ] else ...[
+            Text(context.tr('No configs added'), textAlign: TextAlign.center),
+            TextButton.icon(
+              onPressed: _addFromClipboard,
+              icon: const Icon(Icons.content_paste),
+              label: Text(context.tr('From Clipboard')),
+            ),
+          ],
         ],
       ),
     );
@@ -1333,7 +1597,7 @@ class _StatTile extends StatelessWidget {
               ),
             ),
             Text(
-              context.tr('Total: {total}', {'total': '$total'}),
+              context.tr('Total: {total}', {'total': total}),
               style: TextStyle(color: Colors.grey[500], fontSize: 11),
             ),
           ],
@@ -1345,6 +1609,7 @@ class _StatTile extends StatelessWidget {
 
 class _ConfigTile extends StatelessWidget {
   final VpnConfig config;
+  final bool edited;
   final VoidCallback onTap,
       onPing,
       onDelete,
@@ -1355,6 +1620,7 @@ class _ConfigTile extends StatelessWidget {
 
   const _ConfigTile({
     required this.config,
+    required this.edited,
     required this.onTap,
     required this.onPing,
     required this.onDelete,
@@ -1386,7 +1652,7 @@ class _ConfigTile extends StatelessWidget {
                 width: 48,
                 height: 48,
                 decoration: BoxDecoration(
-                  color: _protocolColor(config.protocol).withOpacity(0.2),
+                  color: _protocolColor(config.protocol).withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Center(
@@ -1415,7 +1681,7 @@ class _ConfigTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      config.protocolDisplayName,
+                      config.protocolDisplayName + (edited ? ' · JSON' : ''),
                       style: TextStyle(color: Colors.grey[400], fontSize: 12),
                     ),
                   ],
@@ -1434,7 +1700,7 @@ class _ConfigTile extends StatelessWidget {
                     vertical: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: _pingColor(config.ping).withOpacity(0.2),
+                    color: _pingColor(config.ping).withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
